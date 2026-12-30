@@ -1432,18 +1432,17 @@ static int zram_read_from_zspool(struct zram *zram, struct page *page,
 
 	size = zram_get_obj_size(zram, index);
 
-	if (size != PAGE_SIZE) {
-		prio = zram_get_priority(zram, index);
-		zstrm = zcomp_stream_get(zram->comps[prio]);
-	}
-
-	src = zs_map_object(zram->mem_pool, handle, ZS_MM_RO);
 	if (size == PAGE_SIZE) {
+		src = zs_obj_read_begin(zram->mem_pool, handle, NULL);
 		dst = kmap_local_page(page);
 		copy_page(dst, src);
 		kunmap_local(dst);
+		zs_obj_read_end(zram->mem_pool, handle, src);
 		ret = 0;
 	} else {
+		prio = zram_get_priority(zram, index);
+		zstrm = zcomp_stream_get(zram->comps[prio]);
+		src = zs_obj_read_begin(zram->mem_pool, handle, zstrm->local_copy);
 		dst = kmap_local_page(page);
 #if IS_ENABLED(CONFIG_QTI_PAGE_COMPRESSION_ENGINE)
 		if (zram->qpace) {
@@ -1452,7 +1451,8 @@ static int zram_read_from_zspool(struct zram *zram, struct page *page,
 
 			ret = qpace_urgent_decompress(virt_to_phys(src),
 						      virt_to_phys(dst),
-						      size);
+						      size,
+						      (struct algorithm *)&algorithms[LZ4_ALGORITHM]);
 
 			if (ret > 0) {
 				pr_debug("Decompressed: src: %p, dest: %p, size: %x!\n",
@@ -1466,9 +1466,9 @@ static int zram_read_from_zspool(struct zram *zram, struct page *page,
 		ret = zcomp_decompress(zram->comps[prio], zstrm, src, size, dst);
 #endif
 		kunmap_local(dst);
+		zs_obj_read_end(zram->mem_pool, handle, src);
 		zcomp_stream_put(zram->comps[prio]);
 	}
-	zs_unmap_object(zram->mem_pool, handle);
 	return ret;
 }
 
@@ -1586,7 +1586,7 @@ static int zram_write_page(struct zram *zram, struct page *page, u32 index)
 	unsigned long alloced_pages;
 	unsigned long handle = -ENOMEM;
 	unsigned int comp_len = 0;
-	void *src, *dst, *mem;
+	void *src, *mem;
 	struct zcomp_strm *zstrm;
 	unsigned long element = 0;
 	enum zram_pageflags flags = 0;
@@ -1641,13 +1641,15 @@ compress_again:
 				__GFP_NOWARN |
 				__GFP_HIGHMEM |
 				__GFP_MOVABLE |
-				__GFP_CMA);
+				__GFP_CMA,
+				page_to_nid(page));
 	if (IS_ERR_VALUE(handle)) {
 		zcomp_stream_put(zram->comps[ZRAM_PRIMARY_COMP]);
 		atomic64_inc(&zram->stats.writestall);
 		handle = zs_malloc(zram->mem_pool, comp_len,
 				GFP_NOIO | __GFP_HIGHMEM |
-				__GFP_MOVABLE | __GFP_CMA);
+				__GFP_MOVABLE | __GFP_CMA,
+				page_to_nid(page));
 		if (IS_ERR_VALUE(handle))
 			return PTR_ERR((void *)handle);
 
@@ -1672,17 +1674,14 @@ compress_again:
 		return -ENOMEM;
 	}
 
-	dst = zs_map_object(zram->mem_pool, handle, ZS_MM_WO);
-
 	src = zstrm->buffer;
 	if (comp_len == PAGE_SIZE)
 		src = kmap_local_page(page);
-	memcpy(dst, src, comp_len);
+	zs_obj_write(zram->mem_pool, handle, src, comp_len);
 	if (comp_len == PAGE_SIZE)
 		kunmap_local(src);
 
 	zcomp_stream_put(zram->comps[ZRAM_PRIMARY_COMP]);
-	zs_unmap_object(zram->mem_pool, handle);
 	atomic64_add(comp_len, &zram->stats.compr_data_size);
 out:
 	/*
@@ -1959,7 +1958,8 @@ static int qpace_queue_compress_wrapper(int tr_num, struct page *bio_page,
 					struct page *tmp_output_page)
 {
 	return qpace_queue_compress(tr_num, page_to_phys(bio_page),
-				    page_to_phys(tmp_output_page));
+				    page_to_phys(tmp_output_page),
+				    (struct algorithm *)&algorithms[LZ4_ALGORITHM]);
 }
 
 static int comp_request_submit(const struct qpace_request_data *zdata)
@@ -2025,7 +2025,6 @@ static void zram_compress_success_handler(struct qpace_event_descriptor *ed, int
 	struct qpace_request_meta *zmeta = zdata->zmeta;
 
 	unsigned long alloced_pages;
-	void *dst;
 
 	pr_debug("comp-success-handler, index: %d\n", ed_index);
 
@@ -2056,12 +2055,14 @@ static void zram_compress_success_handler(struct qpace_event_descriptor *ed, int
 			   __GFP_KSWAPD_RECLAIM |
 			   __GFP_NOWARN |
 			   __GFP_HIGHMEM |
-			   __GFP_MOVABLE);
+			   __GFP_MOVABLE,
+			   page_to_nid(zdata->page));
 	if (IS_ERR_VALUE(handle)) {
 		atomic64_inc(&zmeta->zram->stats.writestall);
 		handle = zs_malloc(zmeta->zram->mem_pool, comp_len,
 				   GFP_NOIO | __GFP_HIGHMEM |
-				   __GFP_MOVABLE);
+				   __GFP_MOVABLE,
+				   page_to_nid(zdata->page));
 		if (IS_ERR_VALUE(handle)) {
 			zram_qpace_req_err_handler(zmeta);
 
@@ -2085,16 +2086,7 @@ static void zram_compress_success_handler(struct qpace_event_descriptor *ed, int
 		return;
 	}
 
-	dst = zs_map_object(zmeta->zram->mem_pool, handle, ZS_MM_WO);
-
-	memcpy(dst, phys_to_virt(comp_source), comp_len);
-
-	/*
-	 * The object in the zspage straddles two physical pages. This means
-	 * that zs_unmap_object() will do the final copy for us.
-	 * Mark the underlying bio as complete.
-	 */
-	zs_unmap_object(zmeta->zram->mem_pool, handle);
+	zs_obj_write(zmeta->zram->mem_pool, handle, phys_to_virt(comp_source), comp_len);
 	atomic64_add(comp_len, &zmeta->zram->stats.compr_data_size);
 	zram_write_finish(zdata, comp_len, 0, 0);
 }
@@ -2150,7 +2142,7 @@ static int zram_qpace_comp(void *unused)
 			goto wait_for_comp_request;
 		}
 
-		qpace_wait_for_tr_consumption(COMPRESS_RING, triggered_compress, false);
+		qpace_wait_for_tr_consumption(COMPRESS_RING);
 
 		pr_debug("compression done\n");
 
@@ -2160,7 +2152,7 @@ static int zram_qpace_comp(void *unused)
 		 */
 		n_entries_consumed = qpace_consume_er(COMPRESS_RING,
 							zram_compress_success_handler,
-							zram_compress_success_handler, true);
+							zram_compress_success_handler);
 
 		/*
 		* Protects comp_control.queue_size and the compression queue itself, if
@@ -3362,7 +3354,7 @@ module_exit(zram_exit);
 module_param(num_devices, uint, 0);
 MODULE_PARM_DESC(num_devices, "Number of pre-created zram devices");
 
-MODULE_IMPORT_NS(MINIDUMP);
+MODULE_IMPORT_NS("MINIDUMP");
 MODULE_LICENSE("Dual BSD/GPL");
 MODULE_AUTHOR("Nitin Gupta <ngupta@vflare.org>");
 MODULE_DESCRIPTION("Compressed RAM Block Device");

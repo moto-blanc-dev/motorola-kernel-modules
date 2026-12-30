@@ -1043,7 +1043,7 @@ static int hybridswap_bio_add_page(struct bio *bio,
 
 	list_for_each_entry_safe(ioentry, tmp, &segment->io_entries, list)  {
 		for (i = 0; i < ioentry->pages_sz; i++) {
-			ioentry->dest_pages[i]->index =
+			page_folio(ioentry->dest_pages[i])->index =
 				bio->bi_iter.bi_sector + k;
 			if (unlikely(!bio_add_page(bio,
 				ioentry->dest_pages[i], PAGE_SIZE, 0))) {
@@ -1483,7 +1483,7 @@ static unsigned long hybperf_warn_level(
 void hybperf_warning(struct timer_list *t)
 {
 	struct hybridswap_key_point_record *record =
-		from_timer(record, t, lat_monitor);
+		timer_container_of(record, t, lat_monitor);
 	static unsigned long last_dumpiowrkjiffies = 0;
 
 	if (!record->warn_level)
@@ -1534,10 +1534,10 @@ static void hybperf_stop_monitor(
 	if (!record->warn_level)
 		return;
 
-	del_timer_sync(&record->lat_monitor);
+	timer_delete_sync(&record->lat_monitor);
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 6, 0)
 	if (object_is_on_stack((void *)&record->lat_monitor))
-		destroy_timer_on_stack(&record->lat_monitor);
+		timer_destroy_on_stack(&record->lat_monitor);
 #endif
 	put_task_struct(record->task);
 }
@@ -2043,9 +2043,14 @@ static int move_to_zram(struct zram *zram, u32 index, struct io_eswapent *io_esw
 		hybp(HYB_ERR, "alloc handle failed, size = %d\n", size);
 		return -ENOMEM;
 	}
-	dst = zs_map_object(zram->mem_pool, handle, ZS_MM_WO);
+	dst = kmalloc(size, GFP_NOIO);
+	if (!dst) {
+		zs_free(zram->mem_pool, handle);
+		return -ENOMEM;
+	}
 	copy_from_pages(dst, io_eswap->pages, eswpentry, size);
-	zs_unmap_object(zram->mem_pool, handle);
+	zs_obj_write(zram->mem_pool, handle, dst, size);
+	kfree(dst);
 	__move_to_zram(zram, index, handle, io_eswap);
 
 	return 0;
@@ -2196,6 +2201,7 @@ static int shrink_entry(struct zram *zram, u32 index, struct io_eswapent *io_esw
 	unsigned long handle;
 	int size;
 	u8 *src = NULL;
+	void *local_copy = NULL;
 	struct hybstatus *stat = hybridswap_fetch_stat_obj();
 
 	if (!stat) {
@@ -2211,21 +2217,27 @@ static int shrink_entry(struct zram *zram, u32 index, struct io_eswapent *io_esw
 		return -EINVAL;
 	}
 
+	local_copy = kmalloc(PAGE_SIZE, GFP_NOIO);
+	if (!local_copy)
+		return -ENOMEM;
+
 	zram_slot_lock(zram, index);
 	handle = zram_get_handle(zram, index);
 	if (!handle || zram_test_skip(zram, index, io_eswap->mcg)) {
 		zram_slot_unlock(zram, index);
+		kfree(local_copy);
 		return 0;
 	}
 	size = zram_get_obj_size(zram, index);
 	if (eswap_off + size > ESWAP_SIZE) {
 		zram_slot_unlock(zram, index);
+		kfree(local_copy);
 		return -ENOSPC;
 	}
 
-	src = zs_map_object(zram->mem_pool, handle, ZS_MM_RO);
+	src = zs_obj_read_begin(zram->mem_pool, handle, local_copy);
 	copy_to_pages(src, io_eswap->pages, eswap_off, size);
-	zs_unmap_object(zram->mem_pool, handle);
+	zs_obj_read_end(zram->mem_pool, handle, src);
 	io_eswap->index[io_eswap->cnt++] = index;
 
 	swap_sorted_list_del(zram, index);
@@ -2235,6 +2247,7 @@ static int shrink_entry(struct zram *zram, u32 index, struct io_eswapent *io_esw
 		atomic64_add(size, &stat->reout_bytes);
 	}
 	zram_slot_unlock(zram, index);
+	kfree(local_copy);
 	atomic64_inc(&stat->reclaimin_pages);
 
 	return size;
@@ -4014,12 +4027,12 @@ unsigned long hybridswap_zsmalloc(struct zs_pool *zs_pool,
 {
 	gfp_t gfp = __GFP_DIRECT_RECLAIM | __GFP_KSWAPD_RECLAIM |
 		__GFP_NOWARN | __GFP_HIGHMEM |	__GFP_MOVABLE;
-	return zs_malloc(zs_pool, size, gfp);
+	return zs_malloc(zs_pool, size, gfp, NUMA_NO_NODE);
 }
 
 unsigned long zram_zsmalloc(struct zs_pool *zs_pool, size_t size, gfp_t gfp)
 {
-	return zs_malloc(zs_pool, size, gfp);
+	return zs_malloc(zs_pool, size, gfp, NUMA_NO_NODE);
 }
 
 struct page *hybridswap_alloc_page(struct hybridswap_page_pool *pool,

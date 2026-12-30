@@ -497,14 +497,14 @@ out:
 	return ret;
 }
 
-static void aw95016a_gpio_set(struct gpio_chip *gc, unsigned int pin, int value)
+static int aw95016a_gpio_set(struct gpio_chip *gc, unsigned int pin, int value)
 {
 	struct aw95016a_chip *chip = gpiochip_get_data(gc);
 	unsigned int port, bit;
 	int ret;
 
 	if (pin >= AW95016A_MAX_GPIO)
-		return;
+		return -EINVAL;
 
 	aw95016a_pin_to_port_bit(pin, &port, &bit);
 
@@ -525,6 +525,8 @@ static void aw95016a_gpio_set(struct gpio_chip *gc, unsigned int pin, int value)
 		dev_err(chip->dev, "Failed to set pin %u: %d\n", pin, ret);
 	else
 		dev_info(chip->dev, "%s, pin %d, value %d\n", __func__, pin, value);
+
+	return ret;
 }
 
 static int aw95016a_gpio_get_direction(struct gpio_chip *gc, unsigned int pin)

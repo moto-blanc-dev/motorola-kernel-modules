@@ -61,6 +61,8 @@ static const struct zcomp_ops *backends[] = {
 static void zcomp_strm_free(struct zcomp *comp, struct zcomp_strm *zstrm)
 {
 	comp->ops->destroy_ctx(&zstrm->ctx);
+	kfree(zstrm->local_copy);
+	zstrm->local_copy = NULL;
 	vfree(zstrm->buffer);
 	zstrm->buffer = NULL;
 }
@@ -78,7 +80,8 @@ static int zcomp_strm_init(struct zcomp *comp, struct zcomp_strm *zstrm)
 	 * case when compressed size is larger than the original one
 	 */
 	zstrm->buffer = vzalloc(2 * PAGE_SIZE);
-	if (!zstrm->buffer) {
+	zstrm->local_copy = kmalloc(PAGE_SIZE, GFP_KERNEL);
+	if (!zstrm->buffer || !zstrm->local_copy) {
 		zcomp_strm_free(comp, zstrm);
 		return -ENOMEM;
 	}

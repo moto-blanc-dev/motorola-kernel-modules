@@ -33,7 +33,7 @@
 #endif
 
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 1, 25))
-#define devm_gpio_free(a, b) NULL
+#define devm_gpio_free(a, b) gpio_free(b)
 #endif
 
 int gf_parse_dts(struct gf_dev *gf_dev)
@@ -76,7 +76,7 @@ int gf_parse_dts(struct gf_dev *gf_dev)
 		pr_warn("failed to get pwr gpio!\n");
 	} else {
 		if (gpio_is_valid(gf_dev->pwr_gpio)) {
-			rc = devm_gpio_request(dev, gf_dev->pwr_gpio, "goodix_pwr");
+			rc = gpio_request(gf_dev->pwr_gpio, "goodix_pwr");
 			if (rc) {
 				pr_err("failed to request pwr gpio, rc = %d\n", rc);
 				goto err_pwr;
@@ -91,7 +91,7 @@ int gf_parse_dts(struct gf_dev *gf_dev)
 		return gf_dev->reset_gpio;
 	}
 
-	rc = devm_gpio_request(dev, gf_dev->reset_gpio, "goodix_reset");
+	rc = gpio_request(gf_dev->reset_gpio, "goodix_reset");
 	if (rc) {
 		pr_err("failed to request reset gpio, rc = %d\n", rc);
 		goto err_reset;
@@ -104,7 +104,7 @@ int gf_parse_dts(struct gf_dev *gf_dev)
 		return gf_dev->irq_gpio;
 	}
 
-	rc = devm_gpio_request(dev, gf_dev->irq_gpio, "goodix_irq");
+	rc = gpio_request(gf_dev->irq_gpio, "goodix_irq");
 	if (rc) {
 		pr_err("failed to request irq gpio, rc = %d\n", rc);
 		goto err_irq;

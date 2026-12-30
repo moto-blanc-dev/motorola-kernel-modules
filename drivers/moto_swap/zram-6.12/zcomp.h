@@ -33,6 +33,8 @@ struct zcomp_strm {
 	local_lock_t lock;
 	/* compression buffer */
 	void *buffer;
+	/* local copy buffer for straddling zsmalloc objects */
+	void *local_copy;
 	struct zcomp_ctx ctx;
 };
 

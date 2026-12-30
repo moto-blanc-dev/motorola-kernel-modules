@@ -11,7 +11,7 @@ exports_files(["Kconfig"])
 # Mapping of SoC/build targets to their respective kernel versions.
 # Art platform (e.g., SM8975) uses 6.18.
 _TARGET_KERNEL_VERSION_MAP = {
-    "canoe": "6.12",
+    "canoe": "6.18",
     "art": "6.18",
 }
 

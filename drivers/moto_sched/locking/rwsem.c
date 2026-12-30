@@ -75,7 +75,7 @@ void reset_rwsem_owner_list(struct moto_task_struct *mts)
 }
 #endif
 
-static inline struct task_struct *rwsem_owner(struct rw_semaphore *sem)
+static inline struct task_struct *moto_rwsem_owner(struct rw_semaphore *sem)
 {
 	return (struct task_struct *)
 		(atomic_long_read(&sem->owner) & ~RWSEM_OWNER_FLAGS_MASK);
@@ -86,7 +86,7 @@ static inline bool rwsem_test_oflags(struct rw_semaphore *sem, long flags)
 	return atomic_long_read(&sem->owner) & flags;
 }
 
-static inline bool is_rwsem_reader_owned(struct rw_semaphore *sem)
+static inline bool moto_is_rwsem_reader_owned(struct rw_semaphore *sem)
 {
 #if IS_ENABLED(CONFIG_DEBUG_RWSEMS)
 	/*
@@ -359,7 +359,7 @@ static void rwsem_wait_start(struct rw_semaphore *sem)
     // --- Part 1: Boost Owners (using your dedicated spinlock) ---
     spin_lock_irqsave(&RWSEM_SPIN_LOCK, flags);
 
-	owner = rwsem_owner(sem);
+	owner = moto_rwsem_owner(sem);
 
     list_for_each_entry(owner_vp, owner_list, owner_node) {
 		struct task_struct *owner_ts = owner_vp->task;
@@ -378,7 +378,7 @@ static void rwsem_wait_start(struct rw_semaphore *sem)
 
 	boost_count = 0;
 
-	if (!already_boosted && owner && !is_rwsem_reader_owned(sem)) {
+	if (!already_boosted && owner && !moto_is_rwsem_reader_owned(sem)) {
 		get_task_struct(owner);
 		lock_inherit_ux_type(owner, current, "rwsem_cowner_boost");
 		put_task_struct(owner);
@@ -461,14 +461,14 @@ static void android_vh_rwsem_wake_handler(void *unused, struct rw_semaphore *sem
 		return;
 	}
 
-	if (is_rwsem_reader_owned(sem)) {
+	if (moto_is_rwsem_reader_owned(sem)) {
 		cond_trace_printk(unlikely(is_debuggable(DEBUG_BASE)),
 			"is_rwsem_reader_owned, ignore! owner=%lx count=%lx\n", atomic_long_read(&sem->owner),
 			atomic_long_read(&sem->count));
 		return;
 	}
 
-	owner_ts = rwsem_owner(sem);
+	owner_ts = moto_rwsem_owner(sem);
 	if (!owner_ts) {
 		cond_trace_printk(unlikely(is_debuggable(DEBUG_BASE)),
 			"rwsem can't find owner=%lx count=%lx\n", atomic_long_read(&sem->owner),
@@ -479,7 +479,7 @@ static void android_vh_rwsem_wake_handler(void *unused, struct rw_semaphore *sem
 	get_task_struct(owner_ts);
 	boost = lock_inherit_ux_type(owner_ts, current, "rwsem_wake");
 
-	if (boost && (atomic_long_read(&sem->owner) != owner || is_rwsem_reader_owned(sem))) {
+	if (boost && (atomic_long_read(&sem->owner) != owner || moto_is_rwsem_reader_owned(sem))) {
 		cond_trace_printk(unlikely(is_debuggable(DEBUG_BASE)),
 			"rwsem owner status has been changed owner=%lx(%lx)\n",
 			atomic_long_read(&sem->owner), owner);
@@ -498,7 +498,23 @@ static void android_vh_rwsem_wake_finish_handler(void *unused, struct rw_semapho
 #endif
 #endif
 
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 6, 0)
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 18, 0)
+static void android_vh_pcpu_rwsem_lock_acquired_handler(void *unused, struct percpu_rw_semaphore *sem)
+{
+	if (unlikely(!locking_opt_enable()) || !sem)
+		return;
+
+	lock_protect_update_starttime(current, jiffies, "percpu_rwsem", sem);
+}
+
+static void android_vh_pcpu_rwsem_lock_released_handler(void *unused, struct percpu_rw_semaphore *sem)
+{
+	if (unlikely(!locking_opt_enable()) || !sem)
+		return;
+
+	lock_protect_update_starttime(current, 0, "percpu_rwsem", sem);
+}
+#elif LINUX_VERSION_CODE >= KERNEL_VERSION(6, 6, 0)
 static void android_vh_record_pcpu_rwsem_starttime(void *unused, struct percpu_rw_semaphore *sem, unsigned long settime_jiffies)
 {
 	if (unlikely(!locking_opt_enable()))
@@ -545,7 +561,7 @@ static void android_vh_rwsem_read_trylock_failed_handler(void *unused, struct rw
 	if (unlikely(!locking_opt_enable()) || !sem || !ret)
 		return;
 
-	if (!is_rwsem_reader_owned(sem))
+	if (!moto_is_rwsem_reader_owned(sem))
 		return;
 
 	mvp_prio = task_get_mvp_prio(current, true);
@@ -598,7 +614,10 @@ void register_rwsem_vendor_hooks(void)
 #endif
 #endif
 
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 6, 0)
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 18, 0)
+	register_trace_android_vh_pcpu_rwsem_lock_acquired(android_vh_pcpu_rwsem_lock_acquired_handler, NULL);
+	register_trace_android_vh_pcpu_rwsem_lock_released(android_vh_pcpu_rwsem_lock_released_handler, NULL);
+#elif LINUX_VERSION_CODE >= KERNEL_VERSION(6, 6, 0)
 	register_trace_android_vh_record_pcpu_rwsem_starttime(android_vh_record_pcpu_rwsem_starttime, NULL);
 #elif LINUX_VERSION_CODE >= KERNEL_VERSION(6, 1, 0)
     register_trace_android_vh_record_pcpu_rwsem_time_early(android_vh_record_pcpu_rwsem_time_early, NULL);
@@ -634,7 +653,10 @@ void unregister_rwsem_vendor_hooks(void)
 	unregister_trace_android_vh_rwsem_wake_finish(android_vh_rwsem_wake_finish_handler, NULL);
 #endif
 #endif
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 6, 0)
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 18, 0)
+	unregister_trace_android_vh_pcpu_rwsem_lock_acquired(android_vh_pcpu_rwsem_lock_acquired_handler, NULL);
+	unregister_trace_android_vh_pcpu_rwsem_lock_released(android_vh_pcpu_rwsem_lock_released_handler, NULL);
+#elif LINUX_VERSION_CODE >= KERNEL_VERSION(6, 6, 0)
 	unregister_trace_android_vh_record_pcpu_rwsem_starttime(android_vh_record_pcpu_rwsem_starttime, NULL);
 #elif LINUX_VERSION_CODE >= KERNEL_VERSION(6, 1, 0)
     unregister_trace_android_vh_record_pcpu_rwsem_time_early(android_vh_record_pcpu_rwsem_time_early, NULL);

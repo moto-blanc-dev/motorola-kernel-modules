@@ -909,7 +909,11 @@ static void lock_protect_percpu_rwsem_pre_boost(struct percpu_rw_semaphore *sem,
 	if (!atomic_read(&sem->block)) {
 		return;
 	}
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 18, 0)
+	if (!try) {
+#else
 	if (sem == &cgroup_threadgroup_rwsem && !try) {
+#endif
 		struct moto_task_struct *waiter_mts = get_moto_task_struct(current);
 		if (!IS_ERR_OR_NULL(waiter_mts)) {
 			waiter_mts->boost_kernel_start = jiffies_to_nsecs(jiffies);

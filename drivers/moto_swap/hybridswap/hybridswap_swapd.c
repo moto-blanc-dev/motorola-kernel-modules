@@ -51,7 +51,9 @@ struct hybridswapd_task {
 #define page_to_kb(nr) (nr << (PAGE_SHIFT - 10))
 #define SWAPD_SHRINK_WINDOW (HZ * 10)
 #define SWAPD_SHRINK_SIZE_PER_WINDOW 1024
+#ifndef PAGES_TO_MB
 #define PAGES_TO_MB(pages) ((pages) >> 8)
+#endif
 #define PAGES_PER_1MB (1 << 8)
 
 unsigned long long total_pagefault_percent;
@@ -1729,8 +1731,12 @@ void swapd_stop(int nid)
 static int mem_hotplug_swapd_notifier(struct notifier_block *nb,
 		unsigned long action, void *data)
 {
-	struct memory_notify *arg = (struct memory_notify*)data;
+	struct memory_notify *arg __maybe_unused = (struct memory_notify*)data;
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 18, 0)
+	int nid = pfn_to_nid(arg->start_pfn);
+#else
 	int nid = arg->status_change_nid;
+#endif
 
 	if (action == MEM_ONLINE)
 		swapd_run(nid);

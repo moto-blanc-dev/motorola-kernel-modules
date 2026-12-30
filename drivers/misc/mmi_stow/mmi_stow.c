@@ -87,7 +87,7 @@ static int mmi_stow_probe(struct platform_device *pdev)
 		drvdata->stow_gpio = ret;
 	}
 
-	ret = devm_gpio_request(dev, drvdata->stow_gpio, "mmi-stow-gpio");
+	ret = gpio_request(drvdata->stow_gpio, "mmi-stow-gpio");
 	if (ret < 0) {
 		dev_err(dev, "Failed to request stow-gpio, ret:%d", ret);
 		return ret;
@@ -98,6 +98,7 @@ static int mmi_stow_probe(struct platform_device *pdev)
 	ret = misc_register(&mmi_stow_misc);
 	if (ret) {
 		dev_err(&pdev->dev, "Error registering device %d\n", ret);
+		gpio_free(drvdata->stow_gpio);
 		return ret;
 	}
 
